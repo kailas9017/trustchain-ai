@@ -2,6 +2,8 @@
 
 **SNH'26 · AI track · Problem statement 5 (TrustChain AI)**
 
+**Live demo:** https://trustchain-ai-x8xp.onrender.com (free tier: the first load after a quiet spell can take about a minute)
+
 Most AI systems give a bare verdict. TrustChain AI gives a verdict **plus its full audit trail**:
 which evidence was used, where every fact came from, which sources disagreed, what was missing,
 how uncertain the system is, which policy rules applied, and what really happened afterwards.
