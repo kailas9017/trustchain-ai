@@ -87,7 +87,10 @@ class Decision(str, Enum):
 
 
 class Uncertainty(BaseModel):
-    model_probability: Optional[float] = None   # P(default) from the model
+    model_probability: Optional[float] = None   # P(default) from the model on resolved values
+    risk_signals: list[str] = []                # warning signs present (conflict, stale, missing)
+    signal_adjustment: float = 0.0              # learned log-odds those signs add
+    adjusted_probability: Optional[float] = None  # P(default) used for the decision
     evidence_quality: Optional[float] = None    # 0..1, penalised by conflicts/missing
     final_confidence: Optional[float] = None    # confidence in the decision
     notes: list[str] = []

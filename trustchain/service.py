@@ -105,3 +105,19 @@ def demo_cases() -> dict[str, str]:
                                       & (g.bank_missing == 0)].index[0],
     }
     return {k: str(v) for k, v in picks.items()}
+
+
+def reliability_snapshot() -> dict:
+    ensure_data()
+    return json.loads((DATA / "reliability.json").read_text())
+
+
+@lru_cache(maxsize=2)
+def robustness(german: bool) -> dict | None:
+    """Multi-seed results. Built at deploy time; computed on first request if missing."""
+    path = DATA / ("robustness_german.json" if german else "robustness.json")
+    if not path.exists():
+        from .evaluate import evaluate
+        res = evaluate(list(range(101, 106)), german=german)
+        path.write_text(json.dumps(res, indent=2))
+    return json.loads(path.read_text())

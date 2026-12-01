@@ -40,6 +40,10 @@ class BetaBelief:
 @dataclass
 class ReliabilityStore:
     beliefs: dict[str, BetaBelief] = field(default_factory=dict)
+    # Learned extra risk (log-odds) carried by a warning sign itself, e.g. "the applicant
+    # overstated income" or "the bank statement is missing". Starts at 0 = no effect.
+    signal_bias: dict[str, float] = field(default_factory=dict)
+    signal_counts: dict[str, int] = field(default_factory=dict)
     history: list[dict] = field(default_factory=list)   # for plotting learning curves
 
     @staticmethod
@@ -63,10 +67,26 @@ class ReliabilityStore:
         if step is not None:
             self.snapshot(step)
 
+    def bias(self, signal: str) -> float:
+        return self.signal_bias.get(signal, 0.0)
+
+    def update_bias(self, signals: list[str], error: float, lr: float = 0.6) -> None:
+        """One online logistic-regression step: error = outcome - predicted probability.
+
+        Each signal's step shrinks as it is seen more often (lr / sqrt(n)), so early
+        noisy outcomes don't swing it and the estimate settles down.
+        """
+        for s in signals:
+            n = self.signal_counts.get(s, 0) + 1
+            self.signal_counts[s] = n
+            self.signal_bias[s] = self.bias(s) + lr * error / (n ** 0.5)
+
     def snapshot(self, step: int) -> None:
         row = {"step": step}
         for k, b in self.beliefs.items():
             row[k] = round(b.mean, 4)
+        for k, v in self.signal_bias.items():
+            row[f"bias:{k}"] = round(v, 4)
         self.history.append(row)
 
     def as_dict(self) -> dict:
@@ -74,7 +94,10 @@ class ReliabilityStore:
                     "std": round(b.std, 4)} for k, b in sorted(self.beliefs.items())}
 
     def save(self, path: Path) -> None:
-        path.write_text(json.dumps({"beliefs": self.as_dict(), "history": self.history}, indent=2))
+        path.write_text(json.dumps({"beliefs": self.as_dict(),
+                                    "signal_bias": self.signal_bias,
+                                    "signal_counts": self.signal_counts,
+                                    "history": self.history}, indent=2))
 
     @classmethod
     def load(cls, path: Path) -> "ReliabilityStore":
@@ -82,5 +105,7 @@ class ReliabilityStore:
         store = cls()
         for k, v in data["beliefs"].items():
             store.beliefs[k] = BetaBelief(v["alpha"], v["beta"])
+        store.signal_bias = data.get("signal_bias", {})
+        store.signal_counts = data.get("signal_counts", {})
         store.history = data.get("history", [])
         return store

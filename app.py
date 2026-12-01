@@ -24,6 +24,31 @@ DECISION_STYLE = {
     "reject": ("⛔ REJECT", "#DC2626"),
     "human_review": ("🧑‍⚖️ HUMAN REVIEW", "#D97706"),
 }
+SIGNAL_LABEL = {
+    "conflict:monthly_income:applicant_form_higher": "Form income higher than bank",
+    "conflict:monthly_income:bank_statement_higher": "Bank income higher than form",
+    "conflict:existing_emi:bank_statement_higher": "Bank shows more EMI than bureau",
+    "conflict:existing_emi:credit_bureau_higher": "Bureau shows more EMI than bank",
+    "missing:bank_statement": "Bank statement missing",
+    "stale:credit_bureau": "Stale credit report",
+}
+
+
+def robust_table(rob: dict) -> pd.DataFrame:
+    names = {"cost_per_100": "Cost per 100 ↓", "bad_loans_approved": "Bad loans approved ↓",
+             "good_customers_rejected": "Good customers rejected ↓",
+             "approved_policy_breaches": "Approved policy breaches ↓", "brier": "Brier ↓",
+             "ece": "Calibration error ↓", "human_review_rate": "Human review rate ↓"}
+    out = []
+    for k, nice in names.items():
+        v = rob["overall"][k]
+        out.append({"metric (all applications)": nice,
+                    "static": f"{v['static_mean']:.3f} ± {v['static_std']:.3f}",
+                    "learning": f"{v['learning_mean']:.3f} ± {v['learning_std']:.3f}",
+                    "learning better in": f"{v['learning_better_in']}/{v['n_seeds']} runs"})
+    return pd.DataFrame(out)
+
+
 SOURCE_LABEL = {"applicant_form": "Applicant form", "bank_statement": "Bank statement",
                 "credit_bureau": "Credit bureau"}
 
@@ -71,7 +96,11 @@ with tab_decide:
             f"{label}</span><span style='float:right;color:#555'>{trace.application_id} · "
             f"{trace.trace_id}</span></div>", unsafe_allow_html=True)
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("P(default)", f"{u.model_probability:.1%}")
+        p_adj = u.adjusted_probability if u.adjusted_probability is not None else u.model_probability
+        c1.metric("P(default)", f"{p_adj:.1%}",
+                  delta=(f"{p_adj - u.model_probability:+.1%} from warning signs"
+                         if abs(p_adj - u.model_probability) >= 0.001 else None),
+                  delta_color="inverse")
         c2.metric("Evidence quality", f"{u.evidence_quality:.0%}")
         c3.metric("Decision confidence", f"{u.final_confidence:.0%}")
         c4.metric("Conflicts", len(trace.conflicts))
@@ -142,7 +171,8 @@ with tab_learn:
 
     st.subheader("Learned trust per source")
     hist = pd.DataFrame(rep["reliability_history"]).set_index("step")
-    keep = [c for c in hist.columns if c.split("|")[1] in ("monthly_income", "existing_emi")]
+    keep = [c for c in hist.columns
+            if not c.startswith("bias:") and "|" in c and c.split("|")[1] in ("monthly_income", "existing_emi")]
     fig = go.Figure()
     for c in keep:
         src, fld = c.split("|")
@@ -155,15 +185,42 @@ with tab_learn:
     st.caption("Nobody told the system which source lies. It learned from outcomes that the "
                "applicant form overstates income and that old bureau reports miss recent loans.")
 
-    st.subheader("Static vs learning, on applications with conflicting evidence")
+    st.subheader("Learned risk of the warning signs themselves")
+    bias = service.reliability_snapshot().get("signal_bias", {})
+    if bias:
+        b = pd.Series(bias).sort_values()
+        fig = go.Figure(go.Bar(x=b.values, y=[SIGNAL_LABEL.get(k, k) for k in b.index], orientation="h",
+                               marker_color=["#DC2626" if v > 0 else "#16A34A" for v in b.values]))
+        fig.update_layout(height=260, xaxis_title="extra risk (log-odds) learned from outcomes",
+                          margin=dict(t=10, l=10))
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Someone who overstates income turned out riskier than even their verified numbers "
+                   "suggest, so the engine now adds that risk on its own. Nobody programmed this in.")
+
+    st.subheader("Static vs learning")
+    METRIC_ROWS = [
+        ("cost_per_100", "Business cost per 100 applications ↓"),
+        ("bad_loans_approved", "Bad loans approved ↓"),
+        ("approved_policy_breaches", "Approved although true figures break policy ↓"),
+        ("good_customers_rejected", "Good customers rejected ↓"),
+        ("human_review_rate", "Sent to human review ↓"),
+        ("brier", "Brier score ↓"), ("ece", "Calibration error (ECE) ↓"),
+        ("mean_p", "Mean predicted P(default)"), ("default_rate", "Actual default rate"),
+    ]
+    subset = st.radio("Applications", ["conflicted", "overall"], horizontal=True,
+                      format_func=lambda x: "with conflicting evidence" if x == "conflicted" else "all")
     rows = []
-    for k, nice in [("brier", "Brier score ↓"), ("logloss", "Log-loss ↓"), ("ece", "Calibration error (ECE) ↓"),
-                    ("human_review_rate", "Sent to human review ↓"), ("mean_p", "Mean predicted P(default)"),
-                    ("default_rate", "Actual default rate")]:
-        s, l = rep["conflicted"]["static"][k], rep["conflicted"]["learning"][k]
-        rows.append({"metric": nice, "static": s, "learning": l,
-                     "change": f"{(l - s) / s:+.0%}" if s else "—"})
+    for k, nice in METRIC_ROWS:
+        s_, l_ = rep[subset]["static"][k], rep[subset]["learning"][k]
+        rows.append({"metric": nice, "static": s_, "learning": l_,
+                     "change": f"{(l_ - s_) / s_:+.0%}" if s_ else "—"})
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption("Cost assumptions: approving a loan that defaults = 1.0 (share of the loan lost), "
+               "rejecting someone who would have repaid = 0.25 (lost interest), a human review = 0.10. "
+               "Learning rejects more customers who later repaid: their verified figures break the "
+               "bank's own policy (DTI over 55%), which the static engine missed because it believed "
+               "the inflated income. 'Policy breaches' is checked against hidden true values that the "
+               "engine never sees.")
 
     df = pd.read_csv(service.DATA / "stream_results.csv")
     c1, c2 = st.columns(2)
@@ -193,6 +250,25 @@ with tab_learn:
 
     with st.expander("All applications (not just conflicted)"):
         st.dataframe(pd.DataFrame(rep["overall"]).T, width="stretch")
+
+    st.subheader("Is it luck? Five fresh datasets")
+    rob = service.robustness(False)
+    if rob:
+        st.dataframe(robust_table(rob), hide_index=True, width="stretch")
+        st.caption("Each seed generates new applicants, trains a new model and replays a new stream.")
+
+    st.subheader("Real-outcome check: UCI German Credit")
+    st.markdown(
+        "1,000 **real** applicants with **real** repay/default outcomes. Only the three sources and "
+        "their failures are simulated on top. Risk-model AUC on held-out real outcomes: **0.71**.")
+    rob_g = service.robustness(True)
+    if rob_g:
+        st.dataframe(robust_table(rob_g), hide_index=True, width="stretch")
+    st.info("Honest finding: on real data the engine still learns that stale bureau reports carry extra "
+            "risk, and calibration improves in 5 of 5 runs. But income barely predicts default in this "
+            "dataset, so outcomes cannot tell the income sources apart: trust stays near 0.5 with wide "
+            "uncertainty, and decisions are unchanged within noise. The engine does not claim to have "
+            "learned what the data cannot show.")
 
 # ---------------------------------------------------------------------------
 with tab_audit:
@@ -245,7 +321,10 @@ with tab_about:
 7. **Confidence** - evidence quality (penalised by conflicts that we cannot yet resolve, missing and stale data) x model margin.
 8. **Decision** - approve below {T_APPROVE:.0%}, reject at/above {T_REJECT:.0%}, otherwise or when the answer flips with low quality, a human reviews.
 9. **Feedback** - when the outcome arrives, each conflicting source's version is scored against reality (log-loss) and the winner's Beta trust goes up.
-10. **Error attribution** - for wrong decisions, the source whose value led us astray is named.
+10. **Warning-sign risk** - each warning sign (overstated income, missing statement, stale report) has a learned log-odds term added to P(default).
+11. **Error attribution** - for wrong decisions, the source whose value led us astray is named.
 
-Data is simulated (see `trustchain/data/simulate.py`) so that the ground truth of which source is lying is known and the system can be evaluated honestly. The engine never sees that ground truth.
+Main data is simulated (see `trustchain/data/simulate.py`) so that the ground truth of which source is lying is known and the system can be evaluated honestly; the engine never sees that ground truth. A second benchmark uses 1,000 real applicants and real outcomes from UCI German Credit (`trustchain/data/german.py`).
+
+Business cost assumptions: approving a loan that defaults = 1.0, rejecting someone who would have repaid = 0.25, a human review = 0.10.
 """)

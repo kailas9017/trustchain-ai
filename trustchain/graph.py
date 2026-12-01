@@ -72,7 +72,7 @@ def to_pyvis_html(g: nx.DiGraph, height: str = "560px") -> str:
         net.add_edge(u, v, title=d.get("title", d.get("rel", "")), color=d.get("color", "#CBD5E1"),
                      width=d.get("width", 1), dashes=d.get("dashes", False),
                      arrows="" if d.get("rel") == "conflicts" else "to")
-    net.set_options("""{"physics": {"solver": "forceAtlas2Based",
+    net.set_options("""{"nodes": {"font": {"size": 15}}, "physics": {"solver": "forceAtlas2Based",
       "forceAtlas2Based": {"gravitationalConstant": -60, "springLength": 110},
       "stabilization": {"iterations": 200}}, "edges": {"smooth": {"type": "dynamic"}}}""")
     return net.generate_html()

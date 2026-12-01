@@ -190,6 +190,30 @@ def evidence_quality(bundle: EvidenceBundle) -> tuple[float, list[str]]:
     return round(q, 4), notes
 
 
+def risk_signals(bundle: EvidenceBundle) -> list[str]:
+    """Warning signs that may carry risk of their own, beyond the values involved."""
+    sig = []
+    by_id = {e.evidence_id: e for e in bundle.evidence}
+    for c in bundle.conflicts:
+        a, b = (by_id[i] for i in c.evidence_ids)
+        hi = a if float(a.value) > float(b.value) else b
+        sig.append(f"conflict:{c.field}:{hi.source.value}_higher")
+    if any(m.expected_source == SourceType.BANK_STATEMENT for m in bundle.missing):
+        sig.append("missing:bank_statement")
+    if any(":credit_bureau:" in s.evidence_id for s in bundle.stale):
+        sig.append("stale:credit_bureau")
+    return sorted(set(sig))
+
+
+def _logit(p: float) -> float:
+    p = min(max(p, 1e-6), 1 - 1e-6)
+    return math.log(p / (1 - p))
+
+
+def _sigmoid(z: float) -> float:
+    return 1 / (1 + math.exp(-z))
+
+
 def model_confidence(p: float) -> float:
     """How clearly p sits inside a decision band (0.5 at a threshold, 1.0 far from it)."""
     d = min(abs(p - T_APPROVE), abs(p - T_REJECT))
@@ -235,13 +259,22 @@ class TrustChainEngine:
 
         values = resolve(bundle)
         x = features_from(values)
-        p = self.model.p_default(x)
+        p_model = self.model.p_default(x)
         contrib = self.model.contributions(x)
         top = sorted(contrib.items(), key=lambda kv: -abs(kv[1]))[:3]
         say(f"Resolved income ₹{values.get('monthly_income', 0):,.0f}, DTI "
             f"{x[0, 0]:.0%}, score {values.get('credit_score', 0):.0f}. "
-            f"Model P(default) = {p:.1%}. Biggest drivers: "
+            f"Model P(default) = {p_model:.1%}. Biggest drivers: "
             + ", ".join(f"{k} ({'+' if v > 0 else ''}{v:.2f})" for k, v in top) + ".")
+
+        # Warning signs can carry risk of their own (someone who overstates income is
+        # riskier than their numbers say). The feedback loop learns how much.
+        signals = risk_signals(bundle)
+        adj = sum(self.reliability.bias(s) for s in signals)
+        p = _sigmoid(_logit(p_model) + adj)
+        if signals and abs(adj) >= 0.01:
+            say(f"Learned risk from warning signs ({', '.join(signals)}): "
+                f"{'+' if adj > 0 else ''}{adj:.2f} log-odds -> adjusted P(default) {p:.1%}.")
 
         # Sensitivity: what if we believed each conflicting source alone?
         alt_ps: dict[str, float] = {}
@@ -249,8 +282,8 @@ class TrustChainEngine:
         for c in bundle.conflicts:
             for eid in c.evidence_ids:
                 src = by_id[eid].source
-                alt_ps[f"{c.field}<-{src.value}"] = round(
-                    self.model.p_default(features_from(resolve(bundle, {c.field: src}))), 4)
+                alt_ps[f"{c.field}<-{src.value}"] = round(_sigmoid(_logit(
+                    self.model.p_default(features_from(resolve(bundle, {c.field: src})))) + adj), 4)
         if alt_ps:
             say("If we trusted each source alone: "
                 + ", ".join(f"{k}: {v:.1%}" for k, v in alt_ps.items()) + ".")
@@ -291,7 +324,10 @@ class TrustChainEngine:
         trace.decision = decision
         trace.reasoning = steps
         trace.uncertainty = Uncertainty(
-            model_probability=round(p, 4),
+            model_probability=round(p_model, 4),
+            risk_signals=signals,
+            signal_adjustment=round(adj, 4),
+            adjusted_probability=round(p, 4),
             evidence_quality=q,
             final_confidence=round(q * mc, 4),
             notes=q_notes + ([f"sensitivity: {alt_ps}"] if alt_ps else []),

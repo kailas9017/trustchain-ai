@@ -69,8 +69,54 @@ def test_stream_learning_beats_static_on_conflicted(tmp_path: Path):
         for a in apps:
             f.write(json.dumps(a) + "\n")
     outcomes.to_csv(tmp_path / "outcomes.csv", index=False)
+    gt.to_csv(tmp_path / "ground_truth.csv", index=False)
     r = run(tmp_path, tmp_path)
     s, l = r["conflicted"]["static"], r["conflicted"]["learning"]
     assert l["brier"] < s["brier"]
     assert l["ece"] < s["ece"]
-    assert l["human_review_rate"] < s["human_review_rate"]
+    assert l["bad_loans_approved"] < s["bad_loans_approved"]
+    assert l["approved_policy_breaches"] < s["approved_policy_breaches"]
+    # It learns that overstating income is itself a risk signal.
+    bias = json.loads((tmp_path / "reliability.json").read_text())["signal_bias"]
+    assert bias["conflict:monthly_income:applicant_form_higher"] > 0.3
+
+
+def test_adjusted_probability_is_used_for_decisions(sim, model):
+    apps, y, _ = sim
+    rel = ReliabilityStore()
+    rel.signal_bias["conflict:monthly_income:applicant_form_higher"] = 1.0
+    eng = TrustChainEngine(model=model, reliability=rel)
+    for a in apps[600:]:
+        t = eng.decide(a)
+        if "conflict:monthly_income:applicant_form_higher" in t.uncertainty.risk_signals:
+            u = t.uncertainty
+            assert u.adjusted_probability > u.model_probability
+            assert u.signal_adjustment == pytest.approx(1.0)
+            break
+    else:
+        pytest.fail("no inflated-income application found")
+
+
+def test_german_credit_benchmark_builds_and_runs(tmp_path: Path):
+    from trustchain.data.german import HISTORY, build
+    apps, outcomes, gt = build(seed=1)
+    assert len(apps) == 1000 and 0.25 < outcomes.defaulted.mean() < 0.35
+    with open(tmp_path / "applications.jsonl", "w") as f:
+        for a in apps:
+            f.write(json.dumps(a) + "\n")
+    outcomes.to_csv(tmp_path / "outcomes.csv", index=False)
+    r = run(tmp_path, tmp_path, n_history=HISTORY, batch=100)
+    assert r["overall"]["learning"]["n"] == 1000 - HISTORY
+
+
+def test_api_decide_outcome_roundtrip():
+    from fastapi.testclient import TestClient
+
+    import api
+    c = TestClient(api.app)
+    t = c.post("/decide/APP-01232").json()
+    assert t["decision"] in {"approve", "reject", "human_review"}
+    t2 = c.post("/outcome", json={"trace_id": t["trace_id"], "defaulted": True}).json()
+    assert t2["outcome"]["defaulted"] is True
+    assert c.get(f"/traces/{t['trace_id']}").json()["outcome"] is not None
+    assert "applicant_form|monthly_income" in c.get("/reliability").json()

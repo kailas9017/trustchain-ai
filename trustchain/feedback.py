@@ -18,7 +18,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .engine import T_APPROVE, T_REJECT, TrustChainEngine, features_from, resolve
+from .engine import (T_APPROVE, T_REJECT, TrustChainEngine, _logit, _sigmoid, features_from,
+                     resolve)
 from .evidence import extract_evidence
 from .schema import Decision, DecisionTrace, Outcome
 
@@ -52,11 +53,15 @@ def apply_outcome(engine: TrustChainEngine, application: dict, trace: DecisionTr
     bundle = extract_evidence(application, reliability=lambda s, f: rel_at_decision.get((s, f), 0.5))
     by_id = {e.evidence_id: e for e in bundle.evidence}
 
+    def p_with(field_name, source) -> float:
+        # Raw model probability: "whose VALUE was right?" is a separate question from
+        # "does the warning sign itself carry risk?", which update_bias learns below.
+        return engine.model.p_default(features_from(resolve(bundle, {field_name: source})))
+
     updates: list[dict] = []
     for c in bundle.conflicts:
         a, b = (by_id[i] for i in c.evidence_ids)
-        pa = engine.model.p_default(features_from(resolve(bundle, {c.field: a.source})))
-        pb = engine.model.p_default(features_from(resolve(bundle, {c.field: b.source})))
+        pa, pb = p_with(c.field, a.source), p_with(c.field, b.source)
         la, lb = _logloss(pa, y), _logloss(pb, y)
         if abs(la - lb) < 1e-4:
             continue
@@ -66,6 +71,10 @@ def apply_outcome(engine: TrustChainEngine, application: dict, trace: DecisionTr
         updates.append({"field": c.field, "winner": winner.source.value, "loser": loser.source.value,
                         "p_winner": round(min(pa, pb) if la < lb else max(pa, pb), 4),
                         "loss_gap": round(abs(la - lb), 4), "weight": round(w, 4)})
+    # Learn how much risk the warning signs themselves carry.
+    u = trace.uncertainty
+    if u.risk_signals and u.adjusted_probability is not None:
+        engine.reliability.update_bias(u.risk_signals, y - u.adjusted_probability)
     if step is not None:
         engine.reliability.snapshot(step)
 
@@ -92,7 +101,8 @@ def attribute_error(engine: TrustChainEngine, bundle, trace: DecisionTrace,
     for c in bundle.conflicts:
         for eid in c.evidence_ids:
             alt = by_id[eid]
-            p_alt = engine.model.p_default(features_from(resolve(bundle, {c.field: alt.source})))
+            p_alt = _sigmoid(_logit(engine.model.p_default(
+                features_from(resolve(bundle, {c.field: alt.source})))) + trace.uncertainty.signal_adjustment)
             alt_decision = (Decision.APPROVE if p_alt < T_APPROVE
                             else Decision.REJECT if p_alt >= T_REJECT else Decision.HUMAN_REVIEW)
             if decision_correct(alt_decision, defaulted) is not False and alt_decision != trace.decision:

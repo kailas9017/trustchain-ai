@@ -1,4 +1,4 @@
-# Demo video script (target 2:30-3:00)
+# Demo video script (target 3:00)
 
 Record the screen with the live app open. Speak slowly. Each block is roughly the time shown.
 
@@ -11,7 +11,7 @@ Show: app title and the four tabs.
 
 ## 0:20-0:45 · A clean decision
 Select **Clean application**.
-> "All three sources agree. P(default) is 8%, evidence quality 100%, so it approves.
+> "All three sources agree. P(default) is low, evidence quality 100%, so it approves.
 > Every reasoning step links to the evidence it used."
 
 Scroll to the evidence graph: boxes are source documents, dots are facts.
@@ -22,7 +22,8 @@ Select **Inflated income on the form**. Turn the **learned trust** toggle **off*
 > statement. The system averages them and approves."
 
 Turn the toggle **on**.
-> "After seeing outcomes, it has learned that the bank statement is more reliable for income.
+> "After seeing outcomes, it has learned that the bank statement is more reliable for income,
+> and that overstating income is itself a risk sign: see the red arrow under P(default).
 > Now the same application goes to human review, and this applicant really did default."
 
 Point to: the red conflict edge in the graph, the "if we trusted each source alone" line,
@@ -38,10 +39,16 @@ Select **Stale credit bureau report**, then **Everything wrong at once**.
 ## 2:00-2:35 · The feedback loop
 Open the **Feedback loop** tab.
 > "Nobody told the system which source lies. From 1,200 outcomes it learned the form overstates
-> income and old bureau reports miss loans. On conflicting cases, calibration error fell 29%
-> and human reviews fell from 48% to 34%."
+> income and old bureau reports miss loans. On conflicting cases it approved 38% fewer bad loans,
+> calibration error fell 60%, and approvals that secretly broke policy went from 6 to 1."
 
-Show: trust curves, the static vs learning table, the reliability diagram.
+Show: trust curves, the warning-sign chart, the static vs learning table.
+
+> "Is it luck? Five fresh datasets: fewer bad loans in all five. And on real German Credit
+> outcomes, calibration still improves, but where the data can't tell the sources apart,
+> the engine says so instead of pretending."
+
+Show: the two robustness tables and the blue "honest finding" box.
 
 ## 2:35-2:55 · Audit trail
 Open **Audit log**, tick **Only wrong decisions**, open one trace.
