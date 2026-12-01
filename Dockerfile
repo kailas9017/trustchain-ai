@@ -5,5 +5,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 # Generate data and the stream report at build time so the app starts fast.
 RUN python -m trustchain.data.simulate && python -m trustchain.simulate_stream
+# Render/other hosts pass $PORT; Hugging Face Spaces uses 7860.
+ENV PORT=7860
 EXPOSE 7860
-CMD ["streamlit", "run", "app.py", "--server.port=7860", "--server.address=0.0.0.0", "--server.headless=true"]
+CMD streamlit run app.py --server.port=${PORT} --server.address=0.0.0.0 --server.headless=true
